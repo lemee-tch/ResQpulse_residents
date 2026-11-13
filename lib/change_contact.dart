@@ -4,12 +4,16 @@ import 'package:flutter/services.dart';
 import 'api_service.dart';
 
 /// Personal Information → Change email / Add email / Change mobile number
-/// / Verify mobile number.
+/// / Verify email / Verify mobile number.
 ///
 /// Two steps: the new email or number (skipped when verifying the current
-/// number), then the 6-digit code sent to it. Nothing on the account
-/// changes until the code is entered. Pops with
+/// one), then the 6-digit code sent to it. Nothing on the account changes
+/// until the code is entered. Pops with
 /// {'citizen': <the updated profile>, 'message': <what changed>}.
+///
+/// Verify email (item 69): an email added at sign-up isn't confirmed,
+/// because the sign-up code was texted. The server confirms the current
+/// email when it's sent again (Api\ContactChangeController).
 ///
 /// While text messages can't be sent (SMS gateway off), the code for a new
 /// number goes to the resident's email instead and the number shows as not
@@ -19,7 +23,8 @@ class ChangeContactScreen extends StatefulWidget {
   final String type;
   final Map<String, dynamic> citizen;
 
-  /// Confirm the current number (not verified yet) instead of changing it.
+  /// Confirm the current email or number (not verified yet) instead of
+  /// changing it.
   final bool verifyCurrent;
 
   const ChangeContactScreen({
@@ -64,7 +69,9 @@ class _ChangeContactScreenState extends State<ChangeContactScreen> {
   bool get _hasEmail => _currentEmail.isNotEmpty;
 
   String get _title {
-    if (widget.verifyCurrent) return 'Verify Mobile Number';
+    if (widget.verifyCurrent) {
+      return _isEmail ? 'Verify Email' : 'Verify Mobile Number';
+    }
     if (_isEmail) return _hasEmail ? 'Change Email' : 'Add Email';
     return 'Change Mobile Number';
   }
@@ -126,7 +133,9 @@ class _ChangeContactScreenState extends State<ChangeContactScreen> {
   Future<void> _sendCode() async {
     final String value;
     if (widget.verifyCurrent) {
-      value = _normalizeMobile(_currentMobile) ?? _currentMobile;
+      value = _isEmail
+          ? _currentEmail
+          : (_normalizeMobile(_currentMobile) ?? _currentMobile);
     } else {
       final typed = _valueController.text.trim();
       final problem = _problemWith(typed);
@@ -282,7 +291,7 @@ class _ChangeContactScreenState extends State<ChangeContactScreen> {
       const SizedBox(height: 16),
       Text(
         widget.verifyCurrent
-            ? 'Confirm your mobile number'
+            ? (_isEmail ? 'Confirm your email' : 'Confirm your mobile number')
             : _isEmail
             ? (_hasEmail ? 'What\'s your new email?' : 'Add an email')
             : 'What\'s your new mobile number?',
@@ -344,7 +353,10 @@ class _ChangeContactScreenState extends State<ChangeContactScreen> {
           ),
         ),
       ] else
-        _currentRow('Mobile number', _currentMobile),
+        _currentRow(
+          _isEmail ? 'Email' : 'Mobile number',
+          _isEmail ? _currentEmail : _currentMobile,
+        ),
 
       if (!_isEmail && !_hasEmail && !widget.verifyCurrent) ...[
         const SizedBox(height: 12),
@@ -354,7 +366,7 @@ class _ChangeContactScreenState extends State<ChangeContactScreen> {
           'new number to log in.',
         ),
       ],
-      if (_isEmail && _hasEmail) ...[
+      if (_isEmail && _hasEmail && !widget.verifyCurrent) ...[
         const SizedBox(height: 12),
         _note(
           Icons.login,
@@ -366,13 +378,19 @@ class _ChangeContactScreenState extends State<ChangeContactScreen> {
       if (_error != null) ...[const SizedBox(height: 16), _errorBox(_error!)],
       const SizedBox(height: 24),
       _primaryButton(
-        label: widget.verifyCurrent ? 'Text Me a Code' : 'Send Code',
+        label: !widget.verifyCurrent
+            ? 'Send Code'
+            : (_isEmail ? 'Email Me a Code' : 'Text Me a Code'),
         onPressed: blocked ? null : _sendCode,
       ),
     ];
   }
 
   String _explanation() {
+    if (_isEmail && widget.verifyCurrent) {
+      return 'We\'ll send a 6-digit code to your email to confirm it\'s '
+          'yours. You can then also reset your password by email.';
+    }
     if (_isEmail) {
       return _hasEmail
           ? 'We\'ll send a 6-digit code to the new email to confirm it\'s '

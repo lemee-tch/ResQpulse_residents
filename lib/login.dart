@@ -16,8 +16,8 @@ class LoginScreen extends StatefulWidget {
 
 class _LoginScreenState extends State<LoginScreen> {
   final _formKey = GlobalKey<FormState>();
-  // Email OR mobile number — residents who signed up with a mobile number
-  // have no email and log in with the number.
+  // Mobile number OR email — every resident signs up with a mobile number
+  // (item 69); one who added an email can log in with it too.
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
   bool _obscurePassword = true;
@@ -177,18 +177,18 @@ class _LoginScreenState extends State<LoginScreen> {
 
                 const SizedBox(height: 40),
 
-                // Email or mobile number
+                // Mobile number or email (item 69: the number first)
                 TextFormField(
                   controller: _emailController,
                   keyboardType: TextInputType.emailAddress,
                   decoration: _inputDecoration(
-                    'Email or Mobile Number',
+                    'Mobile Number or Email',
                     Icons.person_outline,
                   ),
                   validator: (v) {
                     final value = (v ?? '').trim();
                     if (value.isEmpty) {
-                      return 'Please enter your email or mobile number';
+                      return 'Please enter your mobile number or email';
                     }
                     if (value.contains('@')) {
                       // Same check as Change Email (item 62): before, an

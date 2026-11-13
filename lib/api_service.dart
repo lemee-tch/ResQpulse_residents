@@ -313,13 +313,15 @@ class ApiService {
     required String barangay,
     required String street,
     required String zone,
-    // Null for a mobile-number account (verifyVia 'sms'): it has no email
-    // and logs in with the mobile number.
+    // Optional (item 69): null or empty when the resident has no email.
+    // The mobile number is required — they log in with it.
     String? email,
     required String password,
     File? validId,
-    // Where the 6-digit code is sent: 'email' or 'sms' (mobile number).
-    String verifyVia = 'email',
+    // The code is texted (item 69); the server emails it instead when
+    // texts can't be sent and there's an email, and says where it went.
+    // 'sms' is still sent for servers from before item 69.
+    String verifyVia = 'sms',
     // The email / mobile number and password the last "Send Code" used.
     // Sent when the resident changes their details after the code was
     // sent, so the server replaces that unfinished sign-up instead of
@@ -382,16 +384,25 @@ class ApiService {
       final data = jsonDecode(response.body);
 
       if (response.statusCode == 201) {
-        // No token yet — citizen must verify their email first.
+        // No token yet — the resident must enter the code first.
         return ApiResponse.success(data);
       } else {
         if (data['errors'] != null) {
           final errors = data['errors'] as Map<String, dynamic>;
           final firstError = errors.values.first;
           final msg = firstError is List ? firstError.first : firstError;
-          return ApiResponse.error(msg.toString());
+          return ApiResponse.error(
+            msg.toString(),
+            statusCode: response.statusCode,
+          );
         }
-        return ApiResponse.error(data['message'] ?? 'Registration failed.');
+        // 503 with needs_email (item 69): texts can't be sent right now and
+        // there's no email to send the code to.
+        return ApiResponse.error(
+          data['message'] ?? 'Registration failed.',
+          data: data,
+          statusCode: response.statusCode,
+        );
       }
     } catch (e) {
       return ApiResponse.error(_handleError(e));
@@ -481,7 +492,8 @@ class ApiService {
   static Future<ApiResponse> resendVerificationOtp({
     String? email,
     String? mobile,
-    // 'email' or 'sms' — where the new code goes (email accounts).
+    // 'email' or 'sms' — where the new code goes ('email' for Create
+    // Account's "Email me the code instead", item 69).
     String? verifyVia,
   }) async {
     try {
@@ -507,10 +519,16 @@ class ApiService {
     }
   }
 
-  /// Whether the server can send verification codes by SMS. The Create
-  /// Account screen disables the "Mobile Number" choice until this is true.
-  /// Never fails — any error just means "email only".
-  static Future<bool> isSmsVerificationAvailable() async {
+  /// Whether the server can send verification codes by SMS. Never fails —
+  /// any error just means "email only".
+  static Future<bool> isSmsVerificationAvailable() async =>
+      (await smsAvailability()) == true;
+
+  /// The same, but null when the server couldn't be asked (no internet,
+  /// timeout, an error). Create Account (item 69) asks for the email only
+  /// when the server says texts can't be sent; when it couldn't ask, it
+  /// lets the server decide.
+  static Future<bool?> smsAvailability() async {
     try {
       final response = await http
           .get(
@@ -518,11 +536,11 @@ class ApiService {
             headers: _baseHeaders,
           )
           .timeout(const Duration(seconds: 8));
-      if (response.statusCode != 200) return false;
+      if (response.statusCode != 200) return null;
       final data = jsonDecode(response.body);
-      return data is Map && data['sms'] == true;
+      return data is Map ? data['sms'] == true : null;
     } catch (_) {
-      return false;
+      return null;
     }
   }
 

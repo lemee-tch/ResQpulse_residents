@@ -4,9 +4,10 @@ import 'home.dart';
 import 'push_notification.dart';
 
 /// Enter the sign-up code — opened from Login when the account isn't
-/// verified yet. For an email account the code goes to [email]; for an
-/// account that logs in with its mobile number (no email), it is texted to
-/// [mobile].
+/// verified yet. Given [mobile], the code is texted to it — the server
+/// picks that whenever texts can be sent (item 69: every resident signs up
+/// with a mobile number). Given [email], the code goes there — when texts
+/// can't be sent.
 class VerifyEmailScreen extends StatefulWidget {
   final String? email;
   final String? mobile;

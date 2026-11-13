@@ -224,7 +224,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     if (discard == true && mounted) Navigator.pop(context);
   }
 
-  /// Change / Add email, Change number, Verify number.
+  /// Change / Add email, Change number, Verify email or number.
   Future<void> _openChange(String type, {bool verifyCurrent = false}) async {
     final result = await Navigator.push<Map<String, dynamic>>(
       context,
@@ -502,6 +502,12 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
           verified: _emailVerified,
           actionLabel: _hasEmail ? 'Change' : 'Add',
           onAction: () => _openChange('email'),
+          // Item 69: an email added at sign-up isn't confirmed (the code
+          // was texted). Confirm it with a code sent to it — then it can
+          // also be used for Forgot Password.
+          onVerify: (_hasEmail && !_emailVerified)
+              ? () => _openChange('email', verifyCurrent: true)
+              : null,
         ),
         Divider(height: 24, color: Colors.grey[200]),
         _contactRow(

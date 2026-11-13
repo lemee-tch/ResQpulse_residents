@@ -7,16 +7,17 @@ import 'login.dart';
 /// Forgot Password — the resident gets a 6-digit code, then sets a new
 /// password with it.
 ///
-///   Step 0  "Send the code to:" Email or Mobile Number.
-///           Email          for accounts that log in with their email —
-///                          the code goes to that email, as before.
-///           Mobile Number  for accounts that log in with their mobile
-///                          number (signed up with "Mobile Number", no
-///                          email) — the code is texted to it
+///   Step 0  "Send the code to:" Mobile Number or Email.
+///           Mobile Number  the number the resident signed up with — the
+///                          code is texted to it
 ///                          (Api\AuthController::forgotPassword). Turned on
 ///                          only when the server can send texts
-///                          (GET /api/verification-options), same as the
-///                          Create Account screen.
+///                          (GET /api/verification-options), and then picked
+///                          first: every resident signs up with a mobile
+///                          number (item 69).
+///           Email          for a verified email — the code goes to it.
+///                          An email added at sign-up gets codes once it's
+///                          verified in Personal Information (item 69).
 ///   Step 1  The code + the new password (POST /api/reset-password, with
 ///           the same email or mobile number).
 class ForgotPasswordScreen extends StatefulWidget {
@@ -47,11 +48,15 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
   /// Where the code goes: 'email' or 'sms' (mobile number).
   String _via = 'email';
 
+  /// The resident tapped a choice — then it isn't changed for them.
+  bool _viaPicked = false;
+
   /// Where the last code went — what step 1 talks about.
   String _sentVia = 'email';
 
   /// Texting needs an SMS gateway on the server; until it's ready the
-  /// "Mobile Number" choice is shown but disabled.
+  /// "Mobile Number" choice is shown but disabled. Once it's ready, Mobile
+  /// Number is picked first (item 69).
   bool _smsAvailable = false;
 
   // After a code is sent, "Resend" waits a minute (the server allows one
@@ -72,6 +77,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
     setState(() {
       _smsAvailable = available;
       if (!available && _via == 'sms') _via = 'email';
+      if (available && !_viaPicked) _via = 'sms';
     });
   }
 
@@ -279,8 +285,8 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
           ),
           const SizedBox(height: 8),
           Text(
-            'Choose how you log in. We\'ll send a 6-digit code there, then '
-            'you can set a new password.',
+            'Choose where to get a 6-digit code, then you can set a new '
+            'password.',
             style: TextStyle(
               fontSize: 14,
               color: Colors.grey[600],
@@ -292,21 +298,21 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
           _buildLabel('Send the code to:'),
           const SizedBox(height: 8),
           _viaOption(
-            value: 'email',
-            icon: Icons.email_outlined,
-            label: 'Email',
-            note: 'If you log in with your email',
-            enabled: true,
-          ),
-          const SizedBox(height: 10),
-          _viaOption(
             value: 'sms',
             icon: Icons.sms_outlined,
             label: 'Mobile Number',
             note: _smsAvailable
-                ? 'If you log in with your mobile number'
-                : 'Not available yet — use Email for now',
+                ? 'The number you signed up with'
+                : 'Not available right now — use Email for now',
             enabled: _smsAvailable,
+          ),
+          const SizedBox(height: 10),
+          _viaOption(
+            value: 'email',
+            icon: Icons.email_outlined,
+            label: 'Email',
+            note: 'If you verified your email',
+            enabled: true,
           ),
           const SizedBox(height: 24),
 
@@ -325,7 +331,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
               decoration: _inputDecoration(
                 'Enter your email',
                 Icons.email_outlined,
-              ).copyWith(helperText: 'The email you log in with.'),
+              ).copyWith(helperText: 'The email you verified on your account.'),
               // Trimmed (keyboards add a space after a suggestion), and the
               // same check as Change Email — "name+tag@…" and endings like
               // ".online" are valid emails (item 62).
@@ -635,6 +641,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
       onTap: enabled
           ? () => setState(() {
               _via = value;
+              _viaPicked = true;
               _errorMessage = null;
             })
           : null,

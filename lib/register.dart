@@ -21,25 +21,27 @@ import 'home.dart';
 ///                                  photo can only be retaken (no Use Photo,
 ///                                  item 52); otherwise the resident chooses
 ///                                  Retake Photo or Use Photo.
-///   Step 3  Account                "Verify using one:" Email or Mobile
-///                                  Number, then the contact details,
+///   Step 3  Account                mobile number, email (optional),
 ///                                  password, and the 6-digit code.
 ///
-/// The choice decides how the resident logs in:
-///   Email          email + mobile number (so MDRRMO can call during an
-///                  emergency). Logs in with the email; the code is emailed.
-///   Mobile Number  mobile number only — no email. Logs in with the number;
-///                  the code is texted.
+/// Item 69 — no choosing between Email and Mobile Number any more:
+///   Mobile Number  required. The resident logs in with it, the code is
+///                  texted to it, and MDRRMO calls it during an emergency.
+///   Email          optional. They can log in with it too, and verify it
+///                  later in Personal Information.
+/// When texts can't be sent (the server says so), the code goes to the
+/// email instead — so for that moment the email is needed, and the screen
+/// says why.
 ///
 /// Nothing is sent to the server until "Send Code" on step 3 — that single
-/// call creates the account and sends the code (POST /api/register, with
-/// `verify_via` = email | sms).
+/// call creates the account and sends the code (POST /api/register). The
+/// server says where the code went.
 ///
 /// After "Send Code" everything stays editable. If the resident changes
-/// anything (a mistyped email, say), the code entry is replaced by
+/// anything (a mistyped number, say), the code entry is replaced by
 /// "Send New Code": the form is sent again with `previous_email` /
-/// `previous_password`, the server replaces the unfinished sign-up, and a
-/// new code goes to the corrected email or number.
+/// `previous_mobile` / `previous_password`, the server replaces the
+/// unfinished sign-up, and a new code goes to the corrected number.
 class RegisterScreen extends StatefulWidget {
   const RegisterScreen({super.key});
 
@@ -130,14 +132,13 @@ class _RegisterScreenState extends State<RegisterScreen>
   final ImagePicker _picker = ImagePicker();
 
   // ── Verification ──────────────────────────────────────────────────
-  // Where the 6-digit code is sent: 'email' or 'sms' (mobile number).
-  // Null until the resident picks one.
-  String? _verifyVia;
-
-  // SMS needs an SMS gateway on the server. The app asks the server once
-  // (GET /api/verification-options); until it says SMS is ready, the
-  // "Mobile Number" choice is shown but disabled.
-  bool _smsAvailable = false;
+  // The code is texted to the mobile number (item 69). Texting needs an
+  // SMS gateway on the server: the app asks (GET /api/verification-options)
+  // when the screen opens and again on step 3. Null while unknown (or the
+  // server couldn't be asked) — then the server decides. False: texts
+  // can't be sent right now, so the code can only go to the email, and
+  // step 3 asks for it.
+  bool? _smsAvailable;
 
   // ── After "Send Code" ─────────────────────────────────────────────
   // The account exists on the server but isn't finished until the code is
@@ -149,8 +150,12 @@ class _RegisterScreenState extends State<RegisterScreen>
   String? _sentMobile;
   String? _sentPassword;
 
-  /// Where the code went: 'email' or 'sms'.
+  /// Where the code went: 'sms' (the mobile number) or 'email'.
   String? _sentVia;
+
+  /// Whether that code actually went out. False when the account was made
+  /// but the text (or email) couldn't be sent — "Resend code" tries again.
+  bool _codeSent = true;
 
   // Resend cooldown — after a code is sent, "Resend code" turns into a
   // disabled countdown so the endpoint can't be hammered.
@@ -228,13 +233,15 @@ class _RegisterScreenState extends State<RegisterScreen>
   }
 
   Future<void> _checkSmsAvailability() async {
-    final bool available = await ApiService.isSmsVerificationAvailable();
+    final bool? available = await ApiService.smsAvailability();
     if (!mounted) return;
-    setState(() {
-      _smsAvailable = available;
-      if (!available && _verifyVia == 'sms') _verifyVia = null;
-    });
+    // Couldn't ask: keep what we knew, and let the server decide.
+    if (available == null) return;
+    setState(() => _smsAvailable = available);
   }
+
+  /// Texts can't be sent right now, so the code can only go to the email.
+  bool get _emailNeeded => _smsAvailable == false;
 
   @override
   void dispose() {
@@ -309,16 +316,13 @@ class _RegisterScreenState extends State<RegisterScreen>
     _selectedZone ?? '',
     _uploadedFile?.path ?? '',
     _mobileController.text.trim(),
-    // A mobile-number account has no email.
-    _verifyVia == 'sms' ? '' : _emailController.text.trim(),
+    _emailController.text.trim(),
     _passwordController.text,
   ].join('\u0000');
 
   /// A code was sent and nothing changed since — show the code entry.
   bool get _waitingForCode =>
-      _sentValues != null &&
-      _verifyVia == _sentVia &&
-      _formValues() == _sentValues;
+      _sentValues != null && _formValues() == _sentValues;
 
   /// A code was sent, but the resident changed something afterwards.
   bool get _changedAfterSend => _sentValues != null && !_waitingForCode;
@@ -379,6 +383,8 @@ class _RegisterScreenState extends State<RegisterScreen>
         _disposeCamera();
         _step = 2;
       });
+      // Texting may have changed while the resident was on steps 1–2.
+      _checkSmsAvailability();
     }
   }
 
@@ -607,19 +613,16 @@ class _RegisterScreenState extends State<RegisterScreen>
 
   // ── Account creation + verification (step 3) ──────────────────────
 
-  /// "Send Code" — creates the account and sends the code to the email or
-  /// mobile number the resident chose.
+  /// "Send Code" — creates the account and texts the code to the mobile
+  /// number (or emails it, when texts can't be sent and there's an email —
+  /// the server decides and says where it went).
   ///
   /// "Send New Code" (details changed after a code was sent) is the same
-  /// call plus the email and password the last one used, so the server
-  /// replaces that unfinished sign-up (Api\AuthController::register).
+  /// call plus the number, email and password the last one used, so the
+  /// server replaces that unfinished sign-up (Api\AuthController::register).
   Future<void> _handleGetCode() async {
     FocusScope.of(context).unfocus();
 
-    if (_verifyVia == null) {
-      _showError('Choose Email or Mobile Number first.');
-      return;
-    }
     if (!_formKey.currentState!.validate()) return;
 
     // Item 64: the account is only created with the resident's consent.
@@ -642,11 +645,10 @@ class _RegisterScreenState extends State<RegisterScreen>
 
     // Taken before the request, so edits made while it's sending don't
     // count as "sent".
-    final String via = _verifyVia!;
     final bool correcting = _sentValues != null;
     final String values = _formValues();
-    // A mobile-number account has no email — it logs in with the number.
-    final String email = via == 'sms' ? '' : _emailController.text.trim();
+    // Optional (item 69): empty means no email.
+    final String email = _emailController.text.trim();
     final String mobile = _mobileController.text.trim();
     final String password = _passwordController.text;
 
@@ -665,10 +667,9 @@ class _RegisterScreenState extends State<RegisterScreen>
       barangay: _selectedBarangay ?? '',
       street: _selectedStreet ?? '',
       zone: _selectedZone ?? '',
-      email: via == 'sms' ? null : email,
+      email: email.isEmpty ? null : email,
       password: password,
       validId: _uploadedFile,
-      verifyVia: via,
       consentVersion: kLegalVersion,
       previousEmail: _sentEmail,
       previousMobile: _sentMobile,
@@ -685,14 +686,16 @@ class _RegisterScreenState extends State<RegisterScreen>
       final bool codeSent = !(data is Map && data['code_sent'] == false);
       final String sentVia = (data is Map && data['verify_via'] is String)
           ? data['verify_via'] as String
-          : via;
+          : 'sms';
       setState(() {
         _sentValues = values;
         _sentEmail = email;
         _sentMobile = mobile;
         _sentPassword = password;
         _sentVia = sentVia;
-        _verifyVia = sentVia;
+        _codeSent = codeSent;
+        // The code went by email: texts aren't available right now.
+        if (sentVia == 'email') _smsAvailable = false;
         _otpController.clear();
       });
       if (codeSent) _startResendCooldown();
@@ -704,8 +707,8 @@ class _RegisterScreenState extends State<RegisterScreen>
                 : correcting
                 ? 'Details updated. We sent a new code to $_codeDestination.'
                 : (sentVia == 'sms'
-                      ? 'We sent a verification code to your mobile number.'
-                      : 'We sent a verification code to your email.'),
+                      ? 'We texted a verification code to your mobile number.'
+                      : 'Texts aren\'t available right now, so we emailed your code instead.'),
           ),
           backgroundColor: codeSent
               ? const Color(0xFF1A3A8F)
@@ -713,12 +716,18 @@ class _RegisterScreenState extends State<RegisterScreen>
         ),
       );
     } else {
+      // 503 with needs_email: texts can't be sent right now and there's no
+      // email to send the code to. Step 3 now asks for the email.
+      final data = result.data;
+      if (data is Map && data['needs_email'] == true) {
+        setState(() => _smsAvailable = false);
+      }
       _showError(result.error);
     }
   }
 
-  /// Sends a fresh code to where the last one went — the email, or the
-  /// mobile number for a mobile-number account. Returns whether it worked.
+  /// Sends a fresh code to where the last one went — the mobile number, or
+  /// the email when it went there. Returns whether it worked.
   Future<bool> _handleResendCode() async {
     if (_resendCooldown > 0) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -733,7 +742,26 @@ class _RegisterScreenState extends State<RegisterScreen>
       return false;
     }
 
-    final String target = _sentVia ?? 'email';
+    return _sendCodeAgain(_sentVia ?? 'sms');
+  }
+
+  /// "Email me the code instead" — when the text doesn't arrive and the
+  /// resident gave an email (item 69).
+  Future<bool> _handleEmailInstead() async {
+    if (_resendCooldown > 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('You can ask for another code in ${_resendCooldown}s.'),
+          backgroundColor: Colors.grey[700],
+        ),
+      );
+      return false;
+    }
+    return _sendCodeAgain('email');
+  }
+
+  /// A new code by text ('sms') or by email. Returns whether it was sent.
+  Future<bool> _sendCodeAgain(String target) async {
     final bool bySms = target == 'sms';
     setState(() => _isSendingCode = true);
 
@@ -748,7 +776,8 @@ class _RegisterScreenState extends State<RegisterScreen>
       _isSendingCode = false;
       if (result.success) {
         _sentVia = target;
-        _verifyVia = target;
+        _codeSent = true;
+        _otpController.clear();
       }
     });
 
@@ -1522,94 +1551,66 @@ class _RegisterScreenState extends State<RegisterScreen>
     return [
       _sectionHeader('Create Account'),
       const SizedBox(height: 10),
+      // Item 69: one form — the mobile number is required, the email
+      // optional. No choosing between Email and Mobile Number.
       Text(
-        'Choose how you\'ll log in. We\'ll send a 6-digit code there to '
-        'verify your account.',
+        'You\'ll log in with your mobile number. We\'ll text a 6-digit '
+        'code to it to verify your account.',
         style: TextStyle(fontSize: 13, color: Colors.grey[600], height: 1.45),
       ),
-      const SizedBox(height: 16),
-
-      // Panel revision #15 — the resident chooses where the code goes.
-      const Text(
-        'Verify using one:',
-        style: TextStyle(
-          fontSize: 13,
-          fontWeight: FontWeight.w600,
-          color: Color(0xFF444466),
-        ),
-      ),
-      const SizedBox(height: 8),
-      _verifyOption(
-        value: 'email',
-        icon: Icons.email_outlined,
-        label: 'Email',
-        note: 'Log in with your email. We\'ll email the code.',
-        enabled: true,
-      ),
-      const SizedBox(height: 10),
-      _verifyOption(
-        value: 'sms',
-        icon: Icons.sms_outlined,
-        label: 'Mobile Number',
-        note: _smsAvailable
-            ? 'Log in with your mobile number. No email needed.'
-            : 'Not available yet — use Email for now',
-        enabled: _smsAvailable,
-      ),
-
-      if (_verifyVia != null) ...[
-        const SizedBox(height: 22),
-        ..._buildContactFields(),
-        const SizedBox(height: 14),
-        _buildTextField(
-          controller: _passwordController,
-          label: 'Password',
-          hint: 'Create a password',
-          icon: Icons.lock_outline,
-          obscureText: _obscurePassword,
-          onChanged: _onAccountFieldChanged,
-          helper:
-              'At least 8 characters, with upper & lower case letters and a number.',
-          suffixIcon: IconButton(
-            icon: Icon(
-              _obscurePassword
-                  ? Icons.visibility_off_outlined
-                  : Icons.visibility_outlined,
-              color: Colors.grey[500],
-              size: 22,
-            ),
-            onPressed: () =>
-                setState(() => _obscurePassword = !_obscurePassword),
+      const SizedBox(height: 18),
+      ..._buildContactFields(),
+      if (_emailNeeded && !waiting) ...[
+        const SizedBox(height: 12),
+        _buildNoTextsNotice(),
+      ],
+      const SizedBox(height: 14),
+      _buildTextField(
+        controller: _passwordController,
+        label: 'Password',
+        hint: 'Create a password',
+        icon: Icons.lock_outline,
+        obscureText: _obscurePassword,
+        onChanged: _onAccountFieldChanged,
+        helper:
+            'At least 8 characters, with upper & lower case letters and a number.',
+        suffixIcon: IconButton(
+          icon: Icon(
+            _obscurePassword
+                ? Icons.visibility_off_outlined
+                : Icons.visibility_outlined,
+            color: Colors.grey[500],
+            size: 22,
           ),
-          // Mirrors the server's rule (Api\AuthController::register —
-          // Password::min(8)->mixedCase()->numbers()).
-          validator: (v) {
-            if (v == null || v.isEmpty) return 'Password is required';
-            if (v.length < 8) return 'Password must be at least 8 characters';
-            if (!RegExp(r'[A-Z]').hasMatch(v) ||
-                !RegExp(r'[a-z]').hasMatch(v)) {
-              return 'Password must include upper and lower case letters';
-            }
-            if (!RegExp(r'[0-9]').hasMatch(v)) {
-              return 'Password must include at least one number';
-            }
-            return null;
-          },
+          onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
         ),
-        const SizedBox(height: 24),
-        if (waiting)
-          ..._buildCodeEntry()
-        else ...[
-          _buildConsent(),
-          const SizedBox(height: 18),
-          if (changed) ...[_buildChangedNotice(), const SizedBox(height: 14)],
-          ..._errorSlot(),
-          _primaryButton(
-            label: changed ? 'SEND NEW CODE' : 'SEND CODE',
-            onPressed: _handleGetCode,
-            loading: _isSendingCode,
-          ),
-        ],
+        // Mirrors the server's rule (Api\AuthController::register —
+        // Password::min(8)->mixedCase()->numbers()).
+        validator: (v) {
+          if (v == null || v.isEmpty) return 'Password is required';
+          if (v.length < 8) return 'Password must be at least 8 characters';
+          if (!RegExp(r'[A-Z]').hasMatch(v) || !RegExp(r'[a-z]').hasMatch(v)) {
+            return 'Password must include upper and lower case letters';
+          }
+          if (!RegExp(r'[0-9]').hasMatch(v)) {
+            return 'Password must include at least one number';
+          }
+          return null;
+        },
+      ),
+      const SizedBox(height: 24),
+      if (waiting)
+        ..._buildCodeEntry()
+      else ...[
+        _buildConsent(),
+        const SizedBox(height: 18),
+        if (changed) ...[_buildChangedNotice(), const SizedBox(height: 14)],
+        ..._errorSlot(),
+        _primaryButton(
+          label: changed ? 'SEND NEW CODE' : 'SEND CODE',
+          onPressed: _handleGetCode,
+          loading: _isSendingCode,
+        ),
       ],
     ];
   }
@@ -1714,96 +1715,150 @@ class _RegisterScreenState extends State<RegisterScreen>
     );
   }
 
-  /// Email: the email (log in + code) and the mobile number, so MDRRMO can
-  /// call the resident during an emergency (panel revision #16 moved it
-  /// here). Mobile Number: only the mobile number — it's how they log in
-  /// and where the code is texted; no email is asked.
+  /// Item 69: the mobile number (required) — how the resident logs in,
+  /// where the code is texted, and the number MDRRMO calls during an
+  /// emergency (panel revision #16 put it on this step) — then the email
+  /// (optional). The email is only needed while texts can't be sent,
+  /// because the code can then only go there.
   List<Widget> _buildContactFields() {
-    final bool bySms = _verifyVia == 'sms';
+    final Widget mobileField = _buildTextField(
+      controller: _mobileController,
+      focusNode: _mobileFocus,
+      label: 'Mobile Number',
+      hint: 'e.g. 09XXXXXXXXX',
+      icon: Icons.phone_outlined,
+      keyboardType: TextInputType.phone,
+      onChanged: _onAccountFieldChanged,
+      helper:
+          'You\'ll log in with this number, and we\'ll text your code to it. '
+          'MDRRMO may also call it during an emergency.',
+      inputFormatters: [
+        FilteringTextInputFormatter.digitsOnly,
+        LengthLimitingTextInputFormatter(11),
+      ],
+      validator: (v) {
+        if (v == null || v.isEmpty) return 'Mobile number is required';
+        if (!RegExp(r'^09\d{9}$').hasMatch(v)) {
+          return 'Enter a valid 11-digit mobile number (09XXXXXXXXX)';
+        }
+        return null;
+      },
+    );
 
-    final Widget mobileField = KeyedSubtree(
-      key: const ValueKey('mobile-field'),
-      child: _buildTextField(
-        controller: _mobileController,
-        focusNode: _mobileFocus,
-        label: 'Mobile Number',
-        hint: 'e.g. 09XXXXXXXXX',
-        icon: Icons.phone_outlined,
-        keyboardType: TextInputType.phone,
-        onChanged: _onAccountFieldChanged,
-        helper: bySms
-            ? 'You\'ll log in with this number. We\'ll text your 6-digit code here.'
-            : 'So MDRRMO can call you during an emergency.',
-        inputFormatters: [
-          FilteringTextInputFormatter.digitsOnly,
-          LengthLimitingTextInputFormatter(11),
+    final Widget emailField = _buildTextField(
+      controller: _emailController,
+      focusNode: _emailFocus,
+      label: _emailNeeded ? 'Email (needed for now)' : 'Email (optional)',
+      hint: 'Enter your email',
+      icon: Icons.email_outlined,
+      keyboardType: TextInputType.emailAddress,
+      onChanged: _onAccountFieldChanged,
+      helper: _emailNeeded
+          ? 'Texts aren\'t available right now, so we\'ll email your code.'
+          : 'You can also log in with it. Leave it blank if you have none.',
+      validator: (v) {
+        final String email = (v ?? '').trim();
+        if (email.isEmpty) {
+          return _emailNeeded
+              ? 'Add your email: texts aren\'t available right now, so the '
+                    'code can only go there'
+              : null;
+        }
+        // Same check as Change Email (item 62): "name+tag@…" and endings
+        // like ".online" are valid emails.
+        if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email)) {
+          return 'Enter a valid email address, or leave it blank';
+        }
+        return null;
+      },
+    );
+
+    return [mobileField, const SizedBox(height: 14), emailField];
+  }
+
+  /// Shown on step 3 while texts can't be sent (item 69): the code can
+  /// only go to the email, so it's needed for now.
+  Widget _buildNoTextsNotice() {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFF8E1),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFFFB300)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(
+            Icons.sms_failed_outlined,
+            color: Color(0xFFE65100),
+            size: 20,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              'Text messages aren\'t available right now. Add your email '
+              'above and we\'ll send your code there, or try again later. '
+              'You\'ll still log in with your mobile number.',
+              style: const TextStyle(
+                fontSize: 12.5,
+                color: Color(0xFF5D4037),
+                height: 1.4,
+              ),
+            ),
+          ),
         ],
-        validator: (v) {
-          if (v == null || v.isEmpty) return 'Mobile number is required';
-          if (!RegExp(r'^09\d{9}$').hasMatch(v)) {
-            return 'Enter a valid 11-digit mobile number (09XXXXXXXXX)';
-          }
-          return null;
-        },
       ),
     );
-
-    final Widget emailField = KeyedSubtree(
-      key: const ValueKey('email-field'),
-      child: _buildTextField(
-        controller: _emailController,
-        focusNode: _emailFocus,
-        label: 'Email',
-        hint: 'Enter your email',
-        icon: Icons.email_outlined,
-        keyboardType: TextInputType.emailAddress,
-        onChanged: _onAccountFieldChanged,
-        helper:
-            'We\'ll send your 6-digit code here. You\'ll also use it to log in.',
-        validator: (v) {
-          if (v == null || v.trim().isEmpty) return 'Email is required';
-          // Same check as Change Email (item 62): "name+tag@…" and endings
-          // like ".online" are valid emails.
-          if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(v.trim())) {
-            return 'Enter a valid email address';
-          }
-          return null;
-        },
-      ),
-    );
-
-    // A mobile-number account has no email.
-    return bySms
-        ? [mobileField]
-        : [emailField, const SizedBox(height: 14), mobileField];
   }
 
   /// Shown on step 3 once the account is created and the code was sent.
   List<Widget> _buildCodeEntry() {
     final bool bySms = _sentVia == 'sms';
+    // Item 69: the text didn't come — the code can go to the email instead,
+    // when the resident gave one.
+    final bool canEmailInstead = bySms && (_sentEmail ?? '').isNotEmpty;
+    final Color ink = _codeSent
+        ? const Color(0xFF1B5E20)
+        : const Color(0xFF5D4037);
     return [
       Container(
         width: double.infinity,
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
-          color: const Color(0xFFE8F5E9),
+          color: _codeSent ? const Color(0xFFE8F5E9) : const Color(0xFFFFF8E1),
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: const Color(0xFF2E7D32)),
+          border: Border.all(
+            color: _codeSent
+                ? const Color(0xFF2E7D32)
+                : const Color(0xFFFFB300),
+          ),
         ),
         child: Row(
           children: [
             Icon(
-              bySms ? Icons.sms_outlined : Icons.mark_email_read_outlined,
-              color: const Color(0xFF2E7D32),
+              !_codeSent
+                  ? Icons.schedule_send_outlined
+                  : (bySms
+                        ? Icons.sms_outlined
+                        : Icons.mark_email_read_outlined),
+              color: _codeSent
+                  ? const Color(0xFF2E7D32)
+                  : const Color(0xFFE65100),
               size: 18,
             ),
             const SizedBox(width: 10),
             Expanded(
               child: Text(
-                'We sent a 6-digit code to $_codeDestination. '
-                'Enter it below to finish creating your account.',
-                style: const TextStyle(
-                  color: Color(0xFF1B5E20),
+                _codeSent
+                    ? 'We sent a 6-digit code to $_codeDestination. '
+                          'Enter it below to finish creating your account.'
+                    : 'Your account is saved, but we couldn\'t send the code '
+                          'to $_codeDestination yet. Tap "Resend code" to try '
+                          'again${canEmailInstead ? ', or have it emailed to you' : ''}.',
+                style: TextStyle(
+                  color: ink,
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
                 ),
@@ -1861,6 +1916,21 @@ class _RegisterScreenState extends State<RegisterScreen>
                     ),
                   ),
           ),
+          if (canEmailInstead)
+            TextButton.icon(
+              onPressed: (_isSendingCode || _resendCooldown > 0)
+                  ? null
+                  : _handleEmailInstead,
+              icon: const Icon(Icons.email_outlined, size: 16),
+              label: const Text('Email me the code instead'),
+              style: TextButton.styleFrom(
+                foregroundColor: const Color(0xFF1A3A8F),
+                textStyle: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
         ],
       ),
       const SizedBox(height: 18),
@@ -1876,12 +1946,13 @@ class _RegisterScreenState extends State<RegisterScreen>
   /// Shown on step 3 instead of the code entry when the resident changed
   /// something after the code was sent.
   Widget _buildChangedNotice() {
+    // Texted to the number; emailed only while texts can't be sent.
+    final bool byEmail = _emailNeeded;
     final String typed =
-        (_verifyVia == 'sms' ? _mobileController.text : _emailController.text)
-            .trim();
+        (byEmail ? _emailController.text : _mobileController.text).trim();
     final String where = typed.isNotEmpty
         ? typed
-        : (_verifyVia == 'sms' ? 'your mobile number' : 'your email');
+        : (byEmail ? 'your email' : 'your mobile number');
 
     return Container(
       width: double.infinity,
@@ -1909,81 +1980,6 @@ class _RegisterScreenState extends State<RegisterScreen>
             ),
           ),
         ],
-      ),
-    );
-  }
-
-  Widget _verifyOption({
-    required String value,
-    required IconData icon,
-    required String label,
-    required String note,
-    required bool enabled,
-  }) {
-    final bool selected = _verifyVia == value;
-    final Color color = enabled || selected
-        ? const Color(0xFF1A3A8F)
-        : Colors.grey;
-    return GestureDetector(
-      onTap: enabled
-          ? () => setState(() {
-              _verifyVia = value;
-              _errorMessage = null;
-            })
-          : null,
-      child: Opacity(
-        opacity: (enabled || selected) ? 1 : 0.55,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 14),
-          decoration: BoxDecoration(
-            color: selected ? const Color(0xFFF0F4FF) : Colors.white,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: selected ? color : Colors.grey[300]!,
-              width: selected ? 2 : 1.5,
-            ),
-          ),
-          child: Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: color.withOpacity(0.1),
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(icon, color: color, size: 20),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      label,
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 14.5,
-                        color: color,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      note,
-                      style: TextStyle(fontSize: 12, color: Colors.grey[600]),
-                    ),
-                  ],
-                ),
-              ),
-              Icon(
-                selected ? Icons.radio_button_checked : Icons.radio_button_off,
-                color: color,
-                size: 22,
-              ),
-            ],
-          ),
-        ),
       ),
     );
   }
