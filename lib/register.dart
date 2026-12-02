@@ -506,7 +506,11 @@ class _RegisterScreenState extends State<RegisterScreen>
       final XFile? picked = await _picker.pickImage(
         source: ImageSource.gallery,
         imageQuality: 90,
+        // Standard resolution: at most 1600 px on the longest side, the
+        // same as the server keeps (Services\IdPhoto). With only maxWidth,
+        // a tall photo was sent at full height.
         maxWidth: 1600,
+        maxHeight: 1600,
       );
       if (picked == null || !mounted) return;
       await _reviewNewPhoto(File(picked.path), fromGallery: true);
